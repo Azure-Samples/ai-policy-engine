@@ -12,6 +12,8 @@ import { RoutingPolicies } from "./pages/RoutingPolicies"
 import { RequestBilling } from "./pages/RequestBilling"
 import { AccessProfiles } from "./pages/AccessProfiles"
 import { Apis } from "./pages/Apis"
+import { FoundryConnections } from "./pages/FoundryConnections"
+import { Traces } from "./pages/Traces"
 import { loginRequest } from "./auth/msalConfig"
 import { getResolvedAuthProvider, getResolvedAuthConfig, fetchPlans } from "./api"
 import type { PlanData, BillingMode } from "./types"
@@ -26,6 +28,8 @@ const TAB_PATHS = {
   routing: "/routing",
   access: "/access",
   apis: "/apis",
+  foundry: "/foundry",
+  traces: "/traces",
   requests: "/request-billing",
   export: "/export",
 } as const
@@ -103,6 +107,8 @@ function KeycloakApp() {
       {activeTab === "clients" && <Clients onSelectClient={(clientAppId, tenantId) => setSelectedClient({ clientAppId, tenantId })} />}
       {activeTab === "plans" && <Plans />}
       {activeTab === "pricing" && <Pricing />}
+      {activeTab === "foundry" && <FoundryConnections />}
+      {activeTab === "traces" && <Traces />}
       {activeTab === "routing" && <RoutingPolicies />}
       {activeTab === "access" && <AccessProfiles />}
       {activeTab === "apis" && <Apis />}
@@ -216,6 +222,8 @@ function AzureAdApp() {
       {activeTab === "clients" && <Clients onSelectClient={(clientAppId, tenantId) => setSelectedClient({ clientAppId, tenantId })} />}
       {activeTab === "plans" && <Plans />}
       {activeTab === "pricing" && <Pricing />}
+      {activeTab === "foundry" && <FoundryConnections />}
+      {activeTab === "traces" && <Traces />}
       {activeTab === "routing" && <RoutingPolicies />}
       {activeTab === "access" && <AccessProfiles />}
       {activeTab === "apis" && <Apis />}

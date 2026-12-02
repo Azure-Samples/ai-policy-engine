@@ -237,6 +237,21 @@ resource "azurerm_container_app" "this" {
         name  = "AZURE_AI_ENDPOINT"
         value = var.ai_service_endpoint
       }
+
+      env {
+        name  = "Foundry__GatewayUrl"
+        value = var.foundry_gateway_url
+      }
+
+      env {
+        name  = "Foundry__GatewayAppId"
+        value = var.gateway_app_id
+      }
+
+      env {
+        name  = "Tracing__LogAnalyticsWorkspaceId"
+        value = var.log_analytics_workspace_customer_id
+      }
     }
   }
 

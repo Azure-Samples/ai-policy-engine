@@ -13,6 +13,10 @@ public interface IDeploymentDiscoveryService
     Task<List<DeploymentInfo>> GetDeploymentsAsync(CancellationToken ct = default);
     Task<DeploymentInfo?> ResolveAsync(string deploymentId, CancellationToken ct = default);
     Task<int> OnboardAsync(CancellationToken ct = default);
+    Task<List<FoundryProjectInfo>> ListFoundryProjectsAsync(CancellationToken ct = default);
+    Task<List<GatewayConnectionInfo>> ListGatewayConnectionsAsync(string projectId, CancellationToken ct = default);
+    Task<GatewayConnectionInfo> UpsertGatewayConnectionAsync(string projectId, GatewayConnectionRequest request, CancellationToken ct = default);
+    Task DeleteGatewayConnectionAsync(string projectId, string name, CancellationToken ct = default);
 }
 
 public sealed class DeploymentDiscoveryService : IDeploymentDiscoveryService
@@ -20,6 +24,7 @@ public sealed class DeploymentDiscoveryService : IDeploymentDiscoveryService
     private const string CacheKey = "deployments:available:v2";
     private const string ManagementScope = "https://management.azure.com/.default";
     private const string CognitiveServicesUserRoleId = "a97b65f3-24c7-4388-baec-2e87135dc908";
+    private const string FoundryApiVersion = "2025-04-01-preview";
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(5);
 
     private readonly IConnectionMultiplexer _redis;
@@ -144,6 +149,105 @@ public sealed class DeploymentDiscoveryService : IDeploymentDiscoveryService
         return resources.Count;
     }
 
+    public async Task<List<FoundryProjectInfo>> ListFoundryProjectsAsync(CancellationToken ct = default)
+    {
+        var projects = new List<FoundryProjectInfo>();
+        var resources = await DiscoverResourcesAsync(await GetSubscriptionIdsAsync(ct), ct);
+        foreach (var resource in resources.Where(item => item.Kind == "AIServices"))
+        {
+            try
+            {
+                await foreach (var project in GetValuesAsync(
+                                   $"https://management.azure.com{resource.ResourceId}/projects?api-version={FoundryApiVersion}", ct))
+                {
+                    var fullName = project.GetProperty("name").GetString() ?? string.Empty;
+                    var properties = project.TryGetProperty("properties", out var props) ? props : default;
+                    projects.Add(new FoundryProjectInfo
+                    {
+                        Id = project.GetProperty("id").GetString() ?? string.Empty,
+                        Name = fullName.Split('/')[^1],
+                        DisplayName = properties.ValueKind == JsonValueKind.Object &&
+                                      properties.TryGetProperty("displayName", out var displayName)
+                            ? displayName.GetString()
+                            : null,
+                        AccountName = resource.ResourceName,
+                        ResourceGroup = resource.ResourceGroup,
+                        SubscriptionId = resource.SubscriptionId,
+                        Location = project.TryGetProperty("location", out var location) ? location.GetString() : null
+                    });
+                }
+            }
+            catch (HttpRequestException ex)
+            {
+                _logger.LogWarning(ex, "Skipping Foundry projects for {Account}", resource.ResourceName);
+            }
+        }
+
+        return projects
+            .OrderBy(item => item.AccountName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public async Task<List<GatewayConnectionInfo>> ListGatewayConnectionsAsync(string projectId, CancellationToken ct = default)
+    {
+        ValidateProjectId(projectId);
+        var connections = new List<GatewayConnectionInfo>();
+        await foreach (var connection in GetValuesAsync(
+                           $"https://management.azure.com{projectId}/connections?api-version={FoundryApiVersion}&category=ModelGateway", ct))
+        {
+            var info = FoundryGatewayConnection.Map(connection);
+            if (info.Category == "ModelGateway")
+                connections.Add(info);
+        }
+
+        return connections;
+    }
+
+    public async Task<GatewayConnectionInfo> UpsertGatewayConnectionAsync(
+        string projectId, GatewayConnectionRequest request, CancellationToken ct = default)
+    {
+        ValidateProjectId(projectId);
+        var errors = FoundryGatewayConnection.Validate(request);
+        if (errors.Count > 0)
+            throw new ArgumentException(string.Join(" ", errors));
+
+        using var httpRequest = await CreateRequestAsync(
+            HttpMethod.Put, ConnectionUrl(projectId, request.Name), ct);
+        httpRequest.Content = JsonContent.Create(FoundryGatewayConnection.BuildBody(request));
+        using var response = await _httpClient.SendAsync(httpRequest, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var detail = await response.Content.ReadAsStringAsync(ct);
+            throw new HttpRequestException(
+                $"Foundry connection upsert failed ({(int)response.StatusCode}): {detail}", null, response.StatusCode);
+        }
+
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+        return FoundryGatewayConnection.Map(document.RootElement);
+    }
+
+    public async Task DeleteGatewayConnectionAsync(string projectId, string name, CancellationToken ct = default)
+    {
+        ValidateProjectId(projectId);
+        if (!FoundryGatewayConnection.NameFormat().IsMatch(name))
+            throw new ArgumentException("Invalid connection name.");
+
+        using var request = await CreateRequestAsync(HttpMethod.Delete, ConnectionUrl(projectId, name), ct);
+        using var response = await _httpClient.SendAsync(request, ct);
+        if (response.StatusCode != System.Net.HttpStatusCode.NotFound)
+            response.EnsureSuccessStatusCode();
+    }
+
+    private static string ConnectionUrl(string projectId, string name) =>
+        $"https://management.azure.com{projectId}/connections/{name}?api-version={FoundryApiVersion}";
+
+    private static void ValidateProjectId(string projectId)
+    {
+        if (!FoundryGatewayConnection.ProjectIdFormat().IsMatch(projectId))
+            throw new ArgumentException("Invalid Foundry project resource ID.");
+    }
+
     private async Task<List<FoundryResource>> DiscoverResourcesAsync(
         IReadOnlyCollection<string> subscriptionIds,
         CancellationToken ct)
@@ -167,7 +271,8 @@ public sealed class DeploymentDiscoveryService : IDeploymentDiscoveryService
                     GetResourceGroup(resourceId),
                     resourceId,
                     account.GetProperty("name").GetString()!,
-                    endpoint));
+                    endpoint,
+                    kind));
             }
         }
 
@@ -322,5 +427,6 @@ public sealed class DeploymentDiscoveryService : IDeploymentDiscoveryService
         string ResourceGroup,
         string ResourceId,
         string ResourceName,
-        string Endpoint);
+        string Endpoint,
+        string Kind);
 }

@@ -440,7 +440,7 @@ public sealed class PurviewAuditService : IPurviewAuditService, IDisposable, IAs
     /// Handles Chat Completions (<c>messages[].content</c>) and Responses API (<c>input</c>).
     /// Falls back to the raw JSON when neither format is recognised.
     /// </summary>
-    private static string ExtractPromptText(object? body)
+    internal static string ExtractPromptText(object? body)
     {
         if (body is null) return string.Empty;
         if (body is string s) return s;

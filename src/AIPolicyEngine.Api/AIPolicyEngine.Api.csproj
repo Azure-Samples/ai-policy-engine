@@ -21,6 +21,7 @@
     <PackageReference Include="Azure.Identity" />
     <PackageReference Include="Azure.ResourceManager.ApiManagement" />
     <PackageReference Include="Microsoft.Azure.StackExchangeRedis" />
+    <PackageReference Include="Microsoft.AgentGovernance" />
     <PackageReference Include="Microsoft.Agents.AI.Purview" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
     <PackageReference Include="Microsoft.Identity.Web" />

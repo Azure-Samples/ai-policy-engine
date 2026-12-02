@@ -376,6 +376,13 @@ The App Registration can then use client credentials flow to obtain a token and 
 | `/api/export/available-periods` | GET | Available billing periods and clients for export (role: `AIPolicyEngine.Export`) |
 | `/api/export/billing-summary` | GET | Monthly billing summary CSV for all customers (role: `AIPolicyEngine.Export`) |
 | `/api/export/client-audit` | GET | Customer-specific audit trail CSV with per-model breakdown (role: `AIPolicyEngine.Export`) |
+| `/api/traces` | GET | Recent gateway request traces from Application Insights (`clientAppId`, `conversationId`, `hours` filters) |
+| `/api/traces/{traceId}` | GET | All spans of one request trace for the waterfall view |
+| `/api/conversations/{conversationId}` | GET | All spans of every request sharing an `X-Conversation-Id` |
+| `/api/foundry/projects` | GET | Discovered Microsoft Foundry projects |
+| `/api/foundry/gateway-defaults` | GET | Suggested target, token URL, and scopes for a gateway connection |
+| `/api/foundry/connections?projectId=` | GET/PUT | List or create/update BYO ModelGateway connections on a Foundry project |
+| `/api/foundry/connections/{name}?projectId=` | DELETE | Remove a ModelGateway connection |
 | `/ws/logs` | WS | WebSocket endpoint for real-time usage updates |
 
 ## Observability
@@ -390,6 +397,36 @@ Telemetry is configured via `AIPolicyEngine.ServiceDefaults` using the [Azure Mo
 
 Distributed traces, structured logs, and metrics flow to Azure Monitor / Application Insights. The Aspire dashboard provides a local development view of all telemetry.
 The infrastructure deployment also creates an Azure Monitor workbook dashboard (via the Terraform `monitoring` module) with 30-day token/cost trend, top clients, status distribution, and quota/rate-limit event views from Log Analytics.
+
+### Request Traces & Conversations
+
+The **Traces** dashboard page shows every gateway request as a waterfall timeline: the APIM gateway span, the policy engine precheck and log-ingest spans, and the backend model call (`chat {deployment}`), with tokens, cost, and routing details on each span.
+
+- **Trace propagation** — the APIM policies forward a W3C `traceparent` to `/api/precheck` and `/api/log`, and send precheck/backend timings in the log payload. The policy engine then emits the gateway and backend spans so the whole request lands in one trace. Callers that send their own `traceparent` see the gateway spans nested under their own span.
+- **`x-aipolicy-trace-id`** — every response carries this header; paste it into the Traces page search box to open that request.
+- **`X-Conversation-Id`** — send the same value on multiple requests (for example, every turn of an agent conversation) to group them. Click the conversation ID in the trace list to see all of its requests on one timeline.
+- **Data source** — the page queries the Log Analytics workspace behind Application Insights. Set `Tracing__LogAnalyticsWorkspaceId` (the workspace GUID) and grant the API's managed identity **Log Analytics Reader** on the workspace; Terraform does both. In local development, use the Aspire dashboard instead.
+
+#### PII & Secret Redaction
+
+Prompt and completion text is captured on the backend span (`gen_ai.prompt` / `gen_ai.completion`) and passes through a redaction processor before export. Every exported span attribute is scrubbed with the [Agent Governance Toolkit](https://github.com/microsoft/agent-governance-toolkit) credential redactor (API keys, bearer tokens, connection strings, private keys, `password=` style secrets) followed by PII patterns for email addresses, phone numbers, US SSNs, and payment card numbers.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `Tracing__CaptureContent` | `true` | Record prompt/completion text on the backend span |
+| `Tracing__Redaction` | `true` | Redact secrets and PII from all span attributes before export |
+| `Tracing__LogAnalyticsWorkspaceId` | _(empty)_ | Log Analytics workspace ID queried by the Traces page |
+
+## Foundry BYO Model Gateway
+
+The **Foundry** dashboard page connects [Microsoft Foundry](https://learn.microsoft.com/azure/ai-foundry/) projects to this gateway using a bring-your-own **ModelGateway** connection, so Foundry agents send model traffic through APIM and the policy engine (plans, quotas, routing, billing, tracing).
+
+1. Pick a Foundry project (discovered with the same `Foundry__*` service principal used for deployment discovery).
+2. **Add connection** — the target, token URL, and scope are pre-filled from `Foundry__GatewayUrl` and `Foundry__GatewayAppId`. Enter the client ID and secret of an app registration that can get a token for the Gateway App (the same way any other gateway client does), or choose API key auth.
+3. Select the deployments to expose to Foundry agents.
+4. Pick a plan (defaults to the first plan). For OAuth2 connections, saving automatically creates the client assignment for `{clientId}:{tenantId}` (tenant derived from the token URL) so requests from the connection are authorized and billed immediately. API key connections need a manual client assignment.
+
+The service principal needs permission to write project connections on the Foundry account (for example **Azure AI Account Owner** or **Cognitive Services Contributor**). Terraform does not assign this role because the Foundry accounts are usually outside the deployment's resource group.
 
 ## Purview Integration
 
@@ -504,6 +541,15 @@ Foundry__TenantId=<tenant-id>
 Foundry__ClientId=<service-principal-client-id>
 Foundry__ClientSecret=<service-principal-secret>
 Foundry__SubscriptionIds__0=<subscription-id>
+
+# Optional — Foundry BYO model gateway connection defaults
+Foundry__GatewayUrl=https://<apim-name>.azure-api.net/jwt/openai
+Foundry__GatewayAppId=<gateway-app-id>
+
+# Optional — Traces dashboard (Log Analytics workspace GUID) and content capture/redaction
+Tracing__LogAnalyticsWorkspaceId=<workspace-id>
+Tracing__CaptureContent=true
+Tracing__Redaction=true
 
 # DemoClient configuration (alternative to user-secrets; auto-loaded from .env.local/.env)
 # See demo/.env.sample for a copyable template.

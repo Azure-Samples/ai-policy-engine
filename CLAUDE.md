@@ -87,6 +87,10 @@ terraform init && terraform apply -var-file="terraform.tfvars"
 - **`AuditLogWriter`** — background service using an unbuffered channel to batch `AuditLogItem` records to Cosmos.
 - **`ApimPolicyApplyService`** — background service that renders policy templates and applies them to APIM via ARM API.
 - **`PurviewAuditService`** — optional DLP check + audit emission (Microsoft.Agents.AI.Purview).
+- **`Tracing/GatewayTelemetry`** — emits the APIM gateway span and backend `chat {deployment}` span from `/api/log` timing data (APIM's own span ID is stored as `apim.span_id`; `TraceQueryService.NormalizeParents` re-parents engine spans under it).
+- **`Tracing/TraceRedactionProcessor`** + **`TraceRedactor`** — OTEL processor that scrubs every span attribute with the Agent Governance Toolkit credential redactor plus PII regexes (`Tracing:Redaction`, `Tracing:CaptureContent`).
+- **`Tracing/TraceQueryService`** — queries Log Analytics (`Tracing:LogAnalyticsWorkspaceId`) for the Traces dashboard; `X-Conversation-Id` groups multi-request timelines.
+- **`DeploymentDiscoveryService`** (Foundry) — also lists Foundry projects and creates/deletes BYO `ModelGateway` project connections (`/api/foundry/*`).
 
 ### Billing Models
 
