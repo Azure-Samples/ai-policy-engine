@@ -53,13 +53,32 @@
 		<authentication-managed-identity resource="{{ContainerAppAudience}}" output-token-variable-name="msi-access-token" ignore-error="false" />
 		<!-- Pre-check: verify client has a valid plan and is within quota BEFORE calling OpenAI -->
 		<set-variable name="containerAppBaseUrl" value="{{ContainerAppUrl}}" />
+		<!-- W3C trace context: continue the caller's trace (or start one from the APIM request id) and forward X-Conversation-Id -->
+		<set-variable name="traceparent" value="@{
+			var parts = context.Request.Headers.GetValueOrDefault("traceparent", "").Split('-');
+			var traceId = parts.Length == 4 &amp;&amp; parts[1].Length == 32 ? parts[1] : context.RequestId.ToString("N");
+			return $"00-{traceId}-{context.RequestId.ToString("N").Substring(16)}-01";
+		}" />
+		<set-variable name="callerSpanId" value="@{
+			var parts = context.Request.Headers.GetValueOrDefault("traceparent", "").Split('-');
+			return parts.Length == 4 &amp;&amp; parts[1].Length == 32 ? parts[2] : "";
+		}" />
+		<set-variable name="conversationId" value="@(context.Request.Headers.GetValueOrDefault("X-Conversation-Id", ""))" />
+		<set-variable name="precheckStartMs" value="@(context.Elapsed.TotalMilliseconds)" />
 		<send-request mode="new" response-variable-name="precheckResponse" timeout="10" ignore-error="true">
 			<set-url>@($"{(string)context.Variables["containerAppBaseUrl"]}/api/precheck/{(string)context.Variables["clientAppId"]}/{(string)context.Variables["tenantId"]}?deploymentId={(string)context.Variables["deploymentId"]}&apiId={(string)context.Variables["apiIdValue"]}&operationId={(string)context.Variables["operationIdValue"]}")</set-url>
 			<set-method>GET</set-method>
+			<set-header name="traceparent" exists-action="override">
+				<value>@((string)context.Variables["traceparent"])</value>
+			</set-header>
+			<set-header name="X-Conversation-Id" exists-action="override">
+				<value>@((string)context.Variables["conversationId"])</value>
+			</set-header>
 			<set-header name="Authorization" exists-action="override">
 				<value>@("Bearer " + (string)context.Variables["msi-access-token"])</value>
 			</set-header>
 		</send-request>
+		<set-variable name="precheckEndMs" value="@(context.Elapsed.TotalMilliseconds)" />
 		<choose>
 			<when condition="@(context.Variables["precheckResponse"] == null || ((IResponse)context.Variables["precheckResponse"]).StatusCode == 401)">
 				<return-response>
@@ -198,12 +217,17 @@
             return requestBody.ToString();
         }</set-body>
 		<!-- End of Request Transformation policy -->
+		<set-variable name="backendStartMs" value="@(context.Elapsed.TotalMilliseconds)" />
 	</inbound>
 	<backend>
 		<base />
 	</backend>
 	<outbound>
 		<base />
+		<set-variable name="backendEndMs" value="@(context.Elapsed.TotalMilliseconds)" />
+		<set-header name="x-aipolicy-trace-id" exists-action="override">
+			<value>@(((string)context.Variables["traceparent"]).Split('-')[1])</value>
+		</set-header>
 		<!-- Capture the raw response as text -->
 		<set-variable name="responseBodyText" value="@{
             return context.Response.Body.As<string>(preserveContent: true);
@@ -236,6 +260,12 @@
 		     This eliminates latency on the response path for maximum scalability. -->
 		<send-one-way-request mode="new">
 			<set-url>{{ContainerAppUrl}}/api/log</set-url>
+			<set-header name="traceparent" exists-action="override">
+				<value>@((string)context.Variables["traceparent"])</value>
+			</set-header>
+			<set-header name="X-Conversation-Id" exists-action="override">
+				<value>@((string)context.Variables["conversationId"])</value>
+			</set-header>
 			<set-method>POST</set-method>
 			<set-header name="Content-Type" exists-action="override">
 				<value>application/json</value>
@@ -281,6 +311,21 @@
 				payload.Add(new JProperty("apiId", context.Variables.GetValueOrDefault<string>("apiIdValue") ?? ""));
 				payload.Add(new JProperty("operationId", context.Variables.GetValueOrDefault<string>("operationIdValue") ?? ""));
 				payload.Add(new JProperty("correlationId", context.RequestId.ToString()));
+				var traceParts = ((string)context.Variables["traceparent"]).Split('-');
+				payload.Add(new Newtonsoft.Json.Linq.JProperty("conversationId", context.Variables.GetValueOrDefault<string>("conversationId") ?? ""));
+				payload.Add(new Newtonsoft.Json.Linq.JProperty("trace", new Newtonsoft.Json.Linq.JObject(
+					new Newtonsoft.Json.Linq.JProperty("traceId", traceParts[1]),
+					new Newtonsoft.Json.Linq.JProperty("gatewaySpanId", traceParts[2]),
+					new Newtonsoft.Json.Linq.JProperty("callerSpanId", context.Variables.GetValueOrDefault<string>("callerSpanId") ?? ""),
+					new Newtonsoft.Json.Linq.JProperty("startTime", context.Timestamp.ToString("o")),
+					new Newtonsoft.Json.Linq.JProperty("method", context.Request.Method),
+					new Newtonsoft.Json.Linq.JProperty("path", context.Request.OriginalUrl.Path),
+					new Newtonsoft.Json.Linq.JProperty("statusCode", context.Response.StatusCode),
+					new Newtonsoft.Json.Linq.JProperty("precheckStartMs", context.Variables.GetValueOrDefault<double>("precheckStartMs", 0)),
+					new Newtonsoft.Json.Linq.JProperty("precheckEndMs", context.Variables.GetValueOrDefault<double>("precheckEndMs", 0)),
+					new Newtonsoft.Json.Linq.JProperty("backendStartMs", context.Variables.GetValueOrDefault<double>("backendStartMs", 0)),
+					new Newtonsoft.Json.Linq.JProperty("backendEndMs", context.Variables.GetValueOrDefault<double>("backendEndMs", 0)),
+					new Newtonsoft.Json.Linq.JProperty("totalMs", context.Elapsed.TotalMilliseconds))));
 				return payload.ToString();
 			}</set-body>
 		</send-one-way-request>

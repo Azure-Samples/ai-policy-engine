@@ -8,12 +8,23 @@ using AIPolicyEngine.Api.Models;
 using AIPolicyEngine.Api.Services;
 using AIPolicyEngine.Api.Services.AccessProfiles;
 using AIPolicyEngine.Api.Services.ApimManagement;
+using AIPolicyEngine.Api.Services.Tracing;
+using OpenTelemetry.Trace;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Identity.Web;
 using Microsoft.IdentityModel.Tokens;
 using StackExchange.Redis;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Gateway trace spans + PII redaction. Registered before AddServiceDefaults so the redaction
+// processor runs ahead of the exporters added there.
+builder.Services.Configure<TracingOptions>(builder.Configuration.GetSection("Tracing"));
+builder.Services.AddSingleton<TraceRedactionProcessor>();
+builder.Services.ConfigureOpenTelemetryTracerProvider(tracing => tracing
+    .AddSource(GatewayTelemetry.SourceName)
+    .AddProcessor<TraceRedactionProcessor>());
+builder.Services.AddHttpClient<ITraceQueryService, TraceQueryService>();
 
 // Aspire service defaults: OpenTelemetry, health checks, service discovery, resilience
 builder.AddServiceDefaults();
@@ -38,7 +49,7 @@ builder.AddRedisClient("redis", configureOptions: options =>
 });
 
 // Cosmos DB via Aspire integration (uses connection named "aipolicy" from AppHost)
-builder.AddAzureCosmosClient("aipolicy", configureClientOptions: options =>
+builder.AddAzureCosmosClient("aipolicy", configureClientOptions: (_, options) =>
 {
     options.UseSystemTextJsonSerializerWithOptions = new System.Text.Json.JsonSerializerOptions
     {
@@ -268,6 +279,23 @@ app.UseStaticFiles();
 
 app.UseAuthentication();
 app.UseAuthorization();
+
+// Tag server spans with conversation and customer identity for trace search
+app.Use((context, next) =>
+{
+    if (System.Diagnostics.Activity.Current is { } activity)
+    {
+        var conversationId = context.Request.Headers[GatewayTelemetry.ConversationIdHeader].ToString();
+        if (!string.IsNullOrEmpty(conversationId))
+            activity.SetTag(GatewayTelemetry.ConversationIdTag, conversationId);
+        if (context.Request.RouteValues.TryGetValue("clientAppId", out var clientAppId))
+            activity.SetTag(GatewayTelemetry.ClientAppIdTag, clientAppId?.ToString());
+        if (context.Request.RouteValues.TryGetValue("tenantId", out var tenantId))
+            activity.SetTag(GatewayTelemetry.TenantIdTag, tenantId?.ToString());
+    }
+    return next(context);
+});
+
 app.UseWebSockets();
 
 // Map all endpoints
@@ -286,6 +314,8 @@ app.MapRoutingPolicyEndpoints();
 app.MapAccessProfileEndpoints();
 app.MapRequestBillingEndpoints();
 app.MapApimManagementEndpoints();
+app.MapTraceEndpoints();
+app.MapFoundryEndpoints();
 
 // SPA client-side routing fallback (anonymous — SPA handles its own auth)
 app.MapFallbackToFile("index.html").AllowAnonymous();

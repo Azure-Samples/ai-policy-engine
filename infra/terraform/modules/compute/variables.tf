@@ -80,6 +80,18 @@ variable "api_app_id" {
   type        = string
 }
 
+variable "gateway_app_id" {
+  description = "Application (client) ID of the Gateway app registration (OAuth2 scope for Foundry ModelGateway connections)."
+  type        = string
+  default     = ""
+}
+
+variable "foundry_gateway_url" {
+  description = "APIM base URL that Foundry ModelGateway connections target."
+  type        = string
+  default     = ""
+}
+
 variable "container_image" {
   description = "Container image to deploy to the Container App."
   type        = string

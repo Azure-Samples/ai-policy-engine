@@ -41,4 +41,31 @@ public sealed class LogIngestRequest
 
     /// <summary>Operation identifier used during precheck resolution.</summary>
     public string? OperationId { get; set; }
+
+    /// <summary>Caller-supplied X-Conversation-Id header grouping multiple requests into one conversation.</summary>
+    public string? ConversationId { get; set; }
+
+    /// <summary>W3C trace context and gateway timings captured by the APIM policy.</summary>
+    public GatewayTraceInfo? Trace { get; set; }
+}
+
+/// <summary>
+/// Gateway timings (milliseconds since the APIM request started) used to emit synthetic gateway spans.
+/// </summary>
+public sealed class GatewayTraceInfo
+{
+    public string TraceId { get; set; } = string.Empty;
+    /// <summary>Span ID APIM propagated downstream in its traceparent header.</summary>
+    public string GatewaySpanId { get; set; } = string.Empty;
+    /// <summary>Caller's span ID when the client sent a traceparent header.</summary>
+    public string? CallerSpanId { get; set; }
+    public DateTimeOffset StartTime { get; set; }
+    public string Method { get; set; } = string.Empty;
+    public string Path { get; set; } = string.Empty;
+    public int StatusCode { get; set; }
+    public double PrecheckStartMs { get; set; }
+    public double PrecheckEndMs { get; set; }
+    public double BackendStartMs { get; set; }
+    public double BackendEndMs { get; set; }
+    public double TotalMs { get; set; }
 }

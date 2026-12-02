@@ -2,6 +2,8 @@ using System.Text.Json;
 using System.Threading.Channels;
 using AIPolicyEngine.Api.Models;
 using AIPolicyEngine.Api.Services;
+using AIPolicyEngine.Api.Services.Tracing;
+using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 
 namespace AIPolicyEngine.Api.Endpoints;
@@ -48,6 +50,7 @@ public static class LogIngestEndpoints
         ChargebackMetrics metrics,
         IPurviewAuditService purviewAudit,
         Channel<AuditLogItem>auditChannel,
+        IOptions<TracingOptions> tracingOptions,
         ILogger<LogIngestRequest> logger)
     {
         LogIngestRequest? ingestRequest;
@@ -100,6 +103,8 @@ public static class LogIngestEndpoints
             decimal? multiplier = null;
             string? tierName = null;
             decimal? multiplierOverageCost = null;
+            decimal requestCostToUs = 0m;
+            decimal requestCostToCustomer = 0m;
 
             try
             {
@@ -161,8 +166,8 @@ public static class LogIngestEndpoints
                 logData.CostToUs = calculator.CalculateCost(logData);
                 logData.IsOverbilled = isOverQuota;
                 logData.CostToCustomer = isOverQuota ? calculator.CalculateCustomerCost(logData, plan) : 0m;
-                var requestCostToUs = logData.CostToUs;
-                var requestCostToCustomer = logData.CostToCustomer;
+                requestCostToUs = logData.CostToUs;
+                requestCostToCustomer = logData.CostToCustomer;
                 var requestIsOverbilled = logData.IsOverbilled;
 
                 // --- 5b. Multiplier billing ---
@@ -319,6 +324,18 @@ public static class LogIngestEndpoints
                 ApiId = ingestRequest.ApiId,
                 OperationId = ingestRequest.OperationId
             });
+
+            GatewayTelemetry.RecordGatewayRequest(
+                ingestRequest,
+                new GatewayTelemetry.Usage(
+                    model,
+                    usage?.PromptTokens ?? 0,
+                    usage?.CompletionTokens ?? 0,
+                    usage?.TotalTokens ?? 0,
+                    requestCostToUs,
+                    requestCostToCustomer,
+                    string.IsNullOrWhiteSpace(ingestRequest.PlanId) ? clientAssignment?.PlanId : ingestRequest.PlanId.Trim()),
+                tracingOptions.Value.CaptureContent);
 
             return Results.Ok("Log data processed and stored successfully");
         }

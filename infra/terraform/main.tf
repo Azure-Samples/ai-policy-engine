@@ -113,6 +113,9 @@ module "compute" {
   purview_client_app_id               = var.purview_client_app_id
   entra_tenant_id                     = module.identity.tenant_id
   api_app_id                          = module.identity.api_app_id
+  gateway_app_id                      = module.identity.gateway_app_id
+  # Computed from the APIM naming convention to avoid a compute <-> gateway cycle
+  foundry_gateway_url                 = "https://${local.name_prefix}-apim.azure-api.net/jwt/openai"
   container_image                     = var.container_image
   tags                                = local.tags
 }
@@ -208,6 +211,16 @@ resource "azurerm_role_assignment" "container_app_ai_services" {
 resource "azurerm_role_assignment" "container_app_ai_services_reader" {
   scope                = module.ai_services.id
   role_definition_name = "Reader"
+  principal_id         = module.compute.container_app_principal_id
+}
+
+# ---------------------------------------------------------------------------
+# Container App identity → Log Analytics Reader (trace dashboard queries)
+# ---------------------------------------------------------------------------
+
+resource "azurerm_role_assignment" "container_app_log_analytics_reader" {
+  scope                = module.monitoring.log_analytics_workspace_id
+  role_definition_name = "Log Analytics Reader"
   principal_id         = module.compute.container_app_principal_id
 }
 
